@@ -7,7 +7,7 @@ import yaml
 
 # Application name and version.
 APPLICATION_NAME = "Project Mapper"
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 
 
 # These are the settings used when project_mapper_setting.yaml does not exist
@@ -16,9 +16,9 @@ DEFAULT_SETTING = {
     "result_filename": "result.txt",
     "show_log": False,
     "exclude": {
-        "folders": [".venv", "venv", ".git", "dist"],
-        "files": [".gitignore", "result.txt", "README.md"],
-        "extensions": [".pyc", ".log"]
+        "folders": [".venv", "venv", ".git", "dist", "secrets"],
+        "files": [".gitignore", "result.txt", "README.md", ".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"],
+        "extensions": [".pyc", ".log", ".pem", ".key"]
     }
 }
 

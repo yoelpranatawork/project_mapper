@@ -2,13 +2,22 @@ result_filename: result.txt
 show_log: false
 exclude:
   folders:
-  - .venv
-  - venv
-  - .git
+    - .venv
+    - venv
+    - .git
+    - dist
+    - secrets
   files:
-  - .gitignore
-  - result.txt
-  - README.md
+    - .gitignore
+    - result.txt
+    - README.md
+    - .env
+    - .env.local
+    - .env.production
+    - id_rsa
+    - id_ed25519
   extensions:
-  - .pyc
-  - .log
+    - .pyc
+    - .log
+    - .pem
+    - .key
