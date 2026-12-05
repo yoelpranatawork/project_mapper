@@ -13,3 +13,10 @@ result.txt
 build/
 dist/
 *.spec
+
+# Log files
+*.log
+
+# Other files
+*.bat
+*.bak

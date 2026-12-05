@@ -1,23 +1,96 @@
+# ==============================================================================
+# Project Mapper Configuration (project_mapper_setting.yaml)
+# ==============================================================================
+#
+# result_filename : Name of the generated output file (saved in the target dir).
+# log_filename    : Name of the log file (saved in the application/exe dir).
+# log_level       : Minimum log level -> DEBUG, INFO, WARNING, ERROR, CRITICAL.
+# show_log        : true  -> Write logs to both console and log_filename.
+#                   false -> Write logs to console only (no log file created).
+#
+# exclude         : Items to skip when scanning the target directory.
+#                   Each section (folders, files, extensions) is optional.
+#                   Remove a section if you do not want to exclude that category.
+#
+# Example:
+#   result_filename: my_project_map.txt
+#   log_filename: project_mapper.log
+#   log_level: INFO
+#   show_log: false
+#   exclude:
+#     folders:
+#       - .git
+#       - node_modules
+#     files:
+#       - .env
+#     extensions:
+#       - .pyc
+#       - png        # Leading "." or "*." is optional (e.g. ".png", "png", "*.png")
+# ==============================================================================
+
 result_filename: result.txt
-show_log: false
+log_filename: project_mapper.log
+log_level: INFO
+show_log: true
 exclude:
   folders:
-    - .venv
-    - venv
-    - .git
-    - dist
-    - secrets
+  - .venv
+  - venv
+  - .git
+  - dist
+  - build
+  - target
+  - secrets
+  - __pycache__
+  - .pytest_cache
+  - .mypy_cache
+  - .ruff_cache
+  - node_modules
+  - .idea
+  - .vscode
   files:
-    - .gitignore
-    - result.txt
-    - README.md
-    - .env
-    - .env.local
-    - .env.production
-    - id_rsa
-    - id_ed25519
+  - .gitignore
+  - README.md
+  - LICENSE
+  - .env
+  - .env.local
+  - .env.production
+  - .env.development
+  - .env.test
+  - .DS_Store
+  - Thumbs.db
+  - package-lock.json
+  - yarn.lock
+  - pnpm-lock.yaml
+  - poetry.lock
+  - id_rsa
+  - id_ed25519
   extensions:
-    - .pyc
-    - .log
-    - .pem
-    - .key
+  - .pyc
+  - .log
+  - .pem
+  - .key
+  - .exe
+  - .dll
+  - .so
+  - .dylib
+  - .bin
+  - .zip
+  - .tar
+  - .gz
+  - .7z
+  - .rar
+  - .db
+  - .sqlite
+  - .sqlite3
+  - .map
+  - .png
+  - .jpg
+  - .jpeg
+  - .gif
+  - .ico
+  - .webp
+  - .pdf
+  - .woff
+  - .woff2
+  - .ttf
