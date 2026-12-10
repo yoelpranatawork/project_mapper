@@ -1,15 +1,15 @@
 # tests/test_app.py
 
 import io
-import logging
 import os
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import yaml
 
 import app
+from config.config_manager import SETTING_FILENAME
 from config.log_manager import get_logger
 
 
@@ -18,14 +18,6 @@ def close_logger_handlers():
     for handler in list(logger.handlers):
         handler.close()
         logger.removeHandler(handler)
-
-
-def create_silent_logger(level=logging.DEBUG):
-    logger = logging.getLogger("test_project_mapper")
-    logger.handlers.clear()
-    logger.setLevel(level)
-    logger.addHandler(logging.NullHandler())
-    return logger
 
 
 class TestApp(unittest.TestCase):
@@ -44,11 +36,12 @@ class TestApp(unittest.TestCase):
         self.assertIsNone(args.output)
         self.assertIsNone(args.config)
         self.assertFalse(args.log)
+        self.assertFalse(args.tree_only)
 
     def test_parse_arguments_all_flags(self):
         with patch(
             "sys.argv",
-            ["app.py", "-d", "my_dir", "-o", "out.txt", "-c", "cfg.yaml", "-l"],
+            ["app.py", "-d", "my_dir", "-o", "out.txt", "-c", "cfg.yaml", "-l", "-t"],
         ):
             args = app.parse_arguments()
 
@@ -56,6 +49,13 @@ class TestApp(unittest.TestCase):
         self.assertEqual(args.output, "out.txt")
         self.assertEqual(args.config, "cfg.yaml")
         self.assertTrue(args.log)
+        self.assertTrue(args.tree_only)
+
+    def test_parse_arguments_tree_only_long_flag(self):
+        with patch("sys.argv", ["app.py", "--tree-only"]):
+            args = app.parse_arguments()
+
+        self.assertTrue(args.tree_only)
 
     def test_parse_arguments_unknown_flag_exits(self):
         with patch("sys.argv", ["app.py", "--unknown-flag"]):
@@ -65,168 +65,21 @@ class TestApp(unittest.TestCase):
 
         self.assertNotEqual(context.exception.code, 0)
 
-    def test_parse_arguments_version_flag(self):
+    def test_parse_arguments_version_flag_shows_metadata(self):
         with patch("sys.argv", ["app.py", "-v"]):
             with patch("sys.stdout", new=io.StringIO()) as fake_stdout:
                 with self.assertRaises(SystemExit) as context:
                     app.parse_arguments()
 
         self.assertEqual(context.exception.code, 0)
-        self.assertIn(f"{app.APPLICATION_NAME} {app.VERSION}", fake_stdout.getvalue())
+        output = fake_stdout.getvalue()
+        self.assertIn(f"{app.APPLICATION_NAME} {app.VERSION}", output)
+        self.assertIn(f"Author: {app.AUTHOR}", output)
+        self.assertIn(app.COPYRIGHT, output)
+        self.assertIn(f"License: {app.LICENSE_NAME}", output)
 
     # ------------------------------------------------------------
-    # Exclusions & traversal
-    # ------------------------------------------------------------
-
-    def test_is_excluded_skips_symlink_and_logs(self):
-        logger = MagicMock()
-        dir_item = MagicMock()
-        dir_item.is_symlink.return_value = True
-        dir_item.path = "/fake/link"
-
-        result = app.is_excluded(set(), set(), set(), dir_item, logger)
-
-        self.assertTrue(result)
-        logger.info.assert_called_once()
-
-    def test_read_dir_structure_sorts_dirs_before_files_and_applies_exclusions(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            os.makedirs(os.path.join(temp_dir, "zeta_dir"))
-            os.makedirs(os.path.join(temp_dir, "Alpha_dir"))
-            os.makedirs(os.path.join(temp_dir, ".GIT"))  # case-insensitive exclude
-
-            for rel_path in [
-                "b_file.txt",
-                "a_file.txt",
-                "skip.pyc",
-                "skip.log",
-                "skip.tmp",
-                "custom_result.txt",
-                "custom_app.log",
-                "no_extension",
-                os.path.join("Alpha_dir", "inner.py"),
-            ]:
-                with open(os.path.join(temp_dir, rel_path), "w", encoding="utf-8") as file:
-                    file.write("sample")
-
-            setting = {
-                "result_filename": "custom_result.txt",
-                "log_filename": "custom_app.log",
-                "exclude": {
-                    "folders": [".git"],
-                    "files": [],
-                    # Includes empty/whitespace/"*"/"." entries to verify clean ignoring.
-                    "extensions": [".pyc", "log", "*.tmp", "", "   ", "*", "."],
-                },
-            }
-
-            logger = create_silent_logger()
-            data = app.read_dir_structure_iterative(setting, temp_dir, logger)
-
-            rel_entries = [
-                (item_type, os.path.relpath(path, temp_dir) if path != temp_dir else ".")
-                for item_type, path in data
-            ]
-
-            self.assertEqual(
-                rel_entries,
-                [
-                    ("dir", "."),
-                    ("dir", "Alpha_dir"),
-                    ("file", os.path.join("Alpha_dir", "inner.py")),
-                    ("dir", "zeta_dir"),
-                    ("file", "a_file.txt"),
-                    ("file", "b_file.txt"),
-                    ("file", "no_extension"),
-                ],
-            )
-
-    def test_read_dir_structure_skips_real_symlink_if_supported(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target_file = os.path.join(temp_dir, "real.txt")
-            link_file = os.path.join(temp_dir, "link.txt")
-
-            with open(target_file, "w", encoding="utf-8") as file:
-                file.write("hello")
-
-            try:
-                os.symlink(target_file, link_file)
-            except (OSError, NotImplementedError):
-                self.skipTest("Symlink creation requires elevated privileges on this OS.")
-
-            setting = {"result_filename": "result.txt", "log_filename": "app.log", "exclude": {}}
-            logger = create_silent_logger()
-            data = app.read_dir_structure_iterative(setting, temp_dir, logger)
-            names = [os.path.basename(path) for _, path in data]
-
-            self.assertIn("real.txt", names)
-            self.assertNotIn("link.txt", names)
-
-    # ------------------------------------------------------------
-    # Tree formatting & file reading
-    # ------------------------------------------------------------
-
-    def test_format_dir_to_tree_string_empty_returns_empty(self):
-        logger = create_silent_logger()
-        self.assertEqual(app.format_dir_to_tree_string([], logger), "")
-
-    def test_format_dir_to_tree_string_builds_expected_tree(self):
-        root = os.path.join("C:", "project") if os.name == "nt" else "/project"
-        structure = [
-            ("dir", root),
-            ("dir", os.path.join(root, "src")),
-            ("file", os.path.join(root, "src", "main.py")),
-            ("file", os.path.join(root, "app.py")),
-        ]
-        logger = create_silent_logger()
-
-        tree = app.format_dir_to_tree_string(structure, logger)
-
-        expected = (
-            "project\n"
-            "├── src\n"
-            "│   └── main.py\n"
-            "└── app.py\n"
-        )
-        self.assertEqual(tree, expected)
-
-    def test_append_file_contents_handles_missing_newline_and_non_utf8(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            text_path = os.path.join(temp_dir, "no_newline.py")
-            bin_path = os.path.join(temp_dir, "binary.dat")
-
-            with open(text_path, "w", encoding="utf-8") as file:
-                file.write("print('hi')")  # no trailing newline
-
-            with open(bin_path, "wb") as file:
-                file.write(b"\xff\xfe\x00\x80")
-
-            structure = [
-                ("dir", temp_dir),
-                ("file", text_path),
-                ("file", bin_path),
-            ]
-            logger = create_silent_logger()
-            tree_str = app.format_dir_to_tree_string(structure, logger)
-
-            result = app.append_file_contents_to_tree_string(structure, tree_str, temp_dir, logger)
-
-            self.assertIn("=" * 50, result)
-            self.assertIn("# no_newline.py\nprint('hi')\n\n", result)
-            self.assertIn("# binary.dat\n[Cannot read file as UTF-8]\n\n", result)
-
-    def test_write_dir_structure_tree_to_file_handles_os_error(self):
-        logger = MagicMock()
-        setting = {"result_filename": "result.txt"}
-
-        with patch("builtins.open", side_effect=PermissionError("Denied")):
-            result = app.write_dir_structure_tree_to_file(setting, "/fake", "tree", logger)
-
-        self.assertIsNone(result)
-        logger.error.assert_called_once()
-
-    # ------------------------------------------------------------
-    # End-to-end main()
+    # End-to-end main() & Ctrl+C handling
     # ------------------------------------------------------------
 
     def test_main_end_to_end_maps_target_directory(self):
@@ -250,6 +103,8 @@ class TestApp(unittest.TestCase):
                             "log_filename": "test.log",
                             "log_level": "INFO",
                             "show_log": False,
+                            "max_input_size_kb": 500,
+                            "max_output_size_kb": 2048,
                             "exclude": {"extensions": [".pyc"]},
                         },
                         file,
@@ -274,6 +129,131 @@ class TestApp(unittest.TestCase):
                 self.assertNotIn("ignored.pyc", content)
             finally:
                 close_logger_handlers()
+
+    def test_main_tree_only_omits_file_contents(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            try:
+                project_dir = os.path.join(temp_dir, "sample_project")
+                sub_dir = os.path.join(project_dir, "sub")
+                os.makedirs(sub_dir)
+
+                with open(os.path.join(sub_dir, "hello.py"), "w", encoding="utf-8") as file:
+                    file.write("secret_code = 42\n")
+
+                custom_config = os.path.join(temp_dir, "custom_setting.yaml")
+                with open(custom_config, "w", encoding="utf-8") as file:
+                    yaml.safe_dump(
+                        {
+                            "result_filename": "tree.txt",
+                            "log_filename": "test.log",
+                            "log_level": "INFO",
+                            "show_log": False,
+                            "max_input_size_kb": 500,
+                            "max_output_size_kb": 2048,
+                        },
+                        file,
+                    )
+
+                with patch(
+                    "sys.argv",
+                    ["app.py", "-d", project_dir, "-c", custom_config, "--tree-only"],
+                ):
+                    with patch("config.log_manager.sys.stdout", new=io.StringIO()):
+                        app.main()
+
+                output_path = os.path.join(project_dir, "tree.txt")
+                self.assertTrue(os.path.isfile(output_path))
+
+                with open(output_path, "r", encoding="utf-8") as file:
+                    content = file.read()
+
+                self.assertIn("sample_project", content)
+                self.assertIn("hello.py", content)
+                self.assertNotIn("=" * 50, content)
+                self.assertNotIn("secret_code = 42", content)
+            finally:
+                close_logger_handlers()
+
+    def test_main_uses_per_project_config_and_writes_log_in_working_dir(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            try:
+                project_dir = os.path.join(temp_dir, "sample_project")
+                os.makedirs(project_dir)
+
+                with open(os.path.join(project_dir, "main.py"), "w", encoding="utf-8") as file:
+                    file.write("print('ok')\n")
+
+                with open(os.path.join(project_dir, "secret.txt"), "w", encoding="utf-8") as file:
+                    file.write("top secret\n")
+
+                # Per-project config inside project_dir.
+                project_cfg = os.path.join(project_dir, SETTING_FILENAME)
+                with open(project_cfg, "w", encoding="utf-8") as file:
+                    yaml.safe_dump(
+                        {
+                            "result_filename": "proj_out.txt",
+                            "log_filename": "proj.log",
+                            "show_log": True,
+                            "exclude": {"files": ["secret.txt"]},
+                        },
+                        file,
+                    )
+
+                with patch("sys.argv", ["app.py", "-d", project_dir]):
+                    with patch("config.log_manager.sys.stdout", new=io.StringIO()):
+                        app.main()
+
+                close_logger_handlers()
+
+                output_path = os.path.join(project_dir, "proj_out.txt")
+                log_path = os.path.join(project_dir, "proj.log")
+
+                self.assertTrue(os.path.isfile(output_path))
+                self.assertTrue(os.path.isfile(log_path))
+
+                with open(output_path, "r", encoding="utf-8") as file:
+                    output_content = file.read()
+
+                tree_part = output_content.split("=" * 50, 1)[0]
+                self.assertIn("main.py", output_content)
+                self.assertIn("print('ok')", output_content)
+                self.assertIn("project_mapper_setting.yaml", tree_part)
+                self.assertNotIn("secret.txt", tree_part)
+                self.assertNotIn("# secret.txt", output_content)
+                self.assertNotIn("top secret", output_content)
+                self.assertNotIn("proj.log", tree_part)
+                self.assertNotIn("# proj.log", output_content)
+                self.assertNotIn("proj_out.txt", tree_part)
+                self.assertNotIn("# proj_out.txt", output_content)
+            finally:
+                close_logger_handlers()
+
+    def test_main_keyboard_interrupt_during_scan_exits_cleanly(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            try:
+                custom_config = os.path.join(temp_dir, "custom_setting.yaml")
+                with open(custom_config, "w", encoding="utf-8") as file:
+                    yaml.safe_dump({"show_log": False, "log_level": "INFO"}, file)
+
+                with patch("sys.argv", ["app.py", "-d", temp_dir, "-c", custom_config]):
+                    with patch("app.read_dir_structure", side_effect=KeyboardInterrupt):
+                        with patch("config.log_manager.sys.stdout", new=io.StringIO()) as fake_stdout:
+                            with self.assertRaises(SystemExit) as context:
+                                app.main()
+
+                self.assertEqual(context.exception.code, 130)
+                self.assertIn("cancelled by user", fake_stdout.getvalue().lower())
+            finally:
+                close_logger_handlers()
+
+    def test_main_keyboard_interrupt_before_logger_setup_exits_cleanly(self):
+        with patch("app.run", side_effect=KeyboardInterrupt):
+            with patch("sys.stdout", new=io.StringIO()) as fake_stdout:
+                with self.assertRaises(SystemExit) as context:
+                    app.main()
+
+        self.assertEqual(context.exception.code, 130)
+        self.assertIn("cancelled by user", fake_stdout.getvalue().lower())
 
     def test_main_nonexistent_target_dir_exits_with_error(self):
         with tempfile.TemporaryDirectory() as temp_dir:

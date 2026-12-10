@@ -16,27 +16,41 @@ SETTING_HEADER_COMMENT = """\
 # Project Mapper Configuration (project_mapper_setting.yaml)
 # ==============================================================================
 #
-# result_filename : Name of the generated output file (saved in the target dir).
-# log_filename    : Name of the log file (saved in the application/exe dir).
-# log_level       : Minimum log level -> DEBUG, INFO, WARNING, ERROR, CRITICAL.
-# show_log        : true  -> Write logs to both console and log_filename.
-#                   false -> Write logs to console only (no log file created).
+# result_filename    : Name of the generated output file (in the target dir).
+# log_filename       : Name of the log file (next to the active config file).
+# log_level          : Minimum log level -> DEBUG, INFO, WARNING, ERROR, CRITICAL.
+# show_log           : true  -> Write logs to both console and log_filename.
+#                      false -> Write logs to console only (no log file created).
+# max_input_size_kb  : Maximum single file size to read in KB (0 = no limit).
+# max_output_size_kb : Maximum total output file size in KB (0 = no limit).
 #
-# exclude         : Items to skip when scanning the target directory.
-#                   Each section (folders, files, extensions) is optional.
-#                   Remove a section if you do not want to exclude that category.
+# Per-project config : Place a project_mapper_setting.yaml inside any project
+#                      folder to override the global config for that project.
+#                      Missing keys inherit defaults automatically.
+#
+# exclude            : Items to skip when scanning the target directory.
+#                      Folders and files support wildcards (*, ?), e.g.:
+#                        - *.min.js
+#                        - .env.*
+#                        - temp_*
+#                      Each section (folders, files, extensions) is optional.
 #
 # Example:
 #   result_filename: my_project_map.txt
 #   log_filename: project_mapper.log
 #   log_level: INFO
-#   show_log: false
+#   show_log: true
+#   max_input_size_kb: 500
+#   max_output_size_kb: 2048
 #   exclude:
 #     folders:
 #       - .git
 #       - node_modules
+#       - temp_*
 #     files:
 #       - .env
+#       - .env.*
+#       - *.min.js
 #     extensions:
 #       - .pyc
 #       - png        # Leading "." or "*." is optional (e.g. ".png", "png", "*.png")
@@ -51,6 +65,8 @@ DEFAULT_SETTING = {
     "log_filename": "project_mapper.log",
     "log_level": "INFO",
     "show_log": True,
+    "max_input_size_kb": 500,
+    "max_output_size_kb": 2048,
     "exclude": {
         "folders": [
             ".venv",
@@ -72,7 +88,6 @@ DEFAULT_SETTING = {
             ".gitignore",
             "README.md",
             "LICENSE",
-            "THIRD_PARTY_NOTICES.txt",
             ".env",
             ".env.local",
             ".env.production",
@@ -155,15 +170,49 @@ def load_setting_file(setting_file_path):
         return None, f"Cannot load setting file {setting_file_path}: {error}"
 
 
-def validate_setting(yaml_dict):
-    # If the setting file could not be loaded, use all defaults.
+def _validate_size_limit_kb(setting, key, validation_warnings):
+    # Validate max_input_size_kb / max_output_size_kb.
+    # - 0 means no limit.
+    # - Negative integers are converted to positive values with a warning.
+    # - Missing or non-integer values fall back to DEFAULT_SETTING[key].
+    default_value = DEFAULT_SETTING[key]
+
+    if key not in setting:
+        setting[key] = default_value
+        return True
+
+    raw_value = setting[key]
+
+    # Note: isinstance(True, int) is True in Python, so reject bool explicitly.
+    if isinstance(raw_value, bool) or not isinstance(raw_value, int):
+        setting[key] = default_value
+        validation_warnings.append(
+            f"Invalid value for {key} ({raw_value!r}); using default ({default_value} KB)."
+        )
+        return True
+
+    if raw_value < 0:
+        repaired_value = abs(raw_value)
+        setting[key] = repaired_value
+        validation_warnings.append(
+            f"Negative value for {key} ({raw_value}) was converted to {repaired_value} KB."
+        )
+        return True
+
+    return False
+
+
+def validate_setting(yaml_dict, validation_warnings=None):
+    # Validate and repair a loaded YAML dictionary.
+    # If validation_warnings (a list) is provided, specific repair warnings
+    # are appended to it.
     if yaml_dict is None:
         return copy.deepcopy(DEFAULT_SETTING), False
 
-    setting = copy.deepcopy(yaml_dict)
+    if validation_warnings is None:
+        validation_warnings = []
 
-    # This tells read_setting() whether the setting file
-    # needs to be rewritten.
+    setting = copy.deepcopy(yaml_dict)
     setting_changed = False
 
     # ------------------------------------------------------------
@@ -211,6 +260,16 @@ def validate_setting(yaml_dict):
         setting_changed = True
 
     # ------------------------------------------------------------
+    # max_input_size_kb & max_output_size_kb
+    # ------------------------------------------------------------
+
+    if _validate_size_limit_kb(setting, "max_input_size_kb", validation_warnings):
+        setting_changed = True
+
+    if _validate_size_limit_kb(setting, "max_output_size_kb", validation_warnings):
+        setting_changed = True
+
+    # ------------------------------------------------------------
     # exclude
     # ------------------------------------------------------------
 
@@ -251,33 +310,68 @@ def write_setting_file(setting_file_path, setting, include_header=False):
         yaml.safe_dump(setting, file, sort_keys=False)
 
 
-def read_setting(application_dir, custom_config_path=None):
-    # Collect startup log messages as (level, message) tuples so they
-    # can be emitted right after log_manager initializes.
+def read_setting(application_dir, working_dir=None, custom_config_path=None):
+    # Resolve and load configuration with priority:
+    #   1. Explicit custom config path (-c / --config)
+    #   2. Per-project config in working_dir (if it exists)
+    #   3. Global config in application_dir
+    #
+    # Returns: (setting, log_dir, startup_logs)
     startup_logs = []
 
-    is_custom_config = custom_config_path is not None
+    abs_app_dir = os.path.abspath(application_dir)
+    abs_working_dir = os.path.abspath(working_dir) if working_dir else abs_app_dir
 
-    if is_custom_config:
+    project_config_path = os.path.join(abs_working_dir, SETTING_FILENAME)
+    global_config_path = os.path.join(abs_app_dir, SETTING_FILENAME)
+
+    if custom_config_path is not None:
+        config_mode = "custom"
         setting_file_path = os.path.abspath(custom_config_path)
-    else:
-        setting_file_path = os.path.join(application_dir, SETTING_FILENAME)
+        log_dir = os.path.dirname(setting_file_path) or abs_app_dir
 
-    startup_logs.append(("INFO", f"Loading setting file: {setting_file_path}"))
+    elif abs_working_dir != abs_app_dir and os.path.isfile(project_config_path):
+        config_mode = "project"
+        setting_file_path = project_config_path
+        log_dir = abs_working_dir
+
+    else:
+        config_mode = "global"
+        setting_file_path = global_config_path
+        log_dir = abs_app_dir
+
+    startup_logs.append(("INFO", f"Loading {config_mode} setting file: {setting_file_path}"))
 
     yaml_dict, load_error = load_setting_file(setting_file_path)
 
-    # Handle missing or unreadable setting files.
+    # ------------------------------------------------------------
+    # Case 1: Setting file could not be loaded
+    # ------------------------------------------------------------
     if yaml_dict is None:
         setting = copy.deepcopy(DEFAULT_SETTING)
 
         if load_error:
             startup_logs.append(("WARNING", load_error))
 
-        if is_custom_config:
-            startup_logs.append(("WARNING", "Using default settings because custom config could not be loaded."))
-            return setting, startup_logs
+        if config_mode == "custom":
+            if not os.path.isdir(log_dir):
+                log_dir = abs_app_dir
+            startup_logs.append(
+                ("WARNING", "Using default settings because custom config could not be loaded.")
+            )
+            return setting, log_dir, startup_logs
 
+        if config_mode == "project":
+            startup_logs.append(
+                (
+                    "WARNING",
+                    "Per-project setting file could not be loaded; using default settings in memory "
+                    "without modifying the project file.",
+                )
+            )
+            return setting, log_dir, startup_logs
+
+        # Global config missing/unreadable: create a fresh default file in application_dir.
         try:
             write_setting_file(setting_file_path, setting, include_header=True)
             startup_logs.append(("INFO", "Default setting file was created."))
@@ -291,24 +385,40 @@ def read_setting(application_dir, custom_config_path=None):
                 )
             )
 
-        return setting, startup_logs
+        return setting, log_dir, startup_logs
 
-    # Validate and repair the loaded settings.
-    setting, setting_changed = validate_setting(yaml_dict)
+    # ------------------------------------------------------------
+    # Case 2: Validate loaded settings
+    # ------------------------------------------------------------
+    validation_warnings = []
+    setting, setting_changed = validate_setting(yaml_dict, validation_warnings)
+
+    for warning_msg in validation_warnings:
+        startup_logs.append(("WARNING", warning_msg))
 
     if setting_changed:
-        try:
-            write_setting_file(setting_file_path, setting, include_header=False)
-            startup_logs.append(("WARNING", "Setting had missing/invalid fields and was repaired."))
-
-        except OSError as error:
+        if config_mode in ("custom", "project"):
+            # Do not overwrite per-project or custom configs; inherit defaults in memory.
             startup_logs.append(
                 (
                     "WARNING",
-                    f"Setting was repaired in memory, but could not rewrite {setting_file_path}: {error}",
+                    f"{config_mode.capitalize()} setting file is missing or has invalid field(s); "
+                    "inheriting defaults in memory without modifying the file.",
                 )
             )
+        else:
+            try:
+                write_setting_file(setting_file_path, setting, include_header=False)
+                startup_logs.append(("WARNING", "Global setting had missing/invalid fields and was repaired."))
+
+            except OSError as error:
+                startup_logs.append(
+                    (
+                        "WARNING",
+                        f"Setting was repaired in memory, but could not rewrite {setting_file_path}: {error}",
+                    )
+                )
     else:
         startup_logs.append(("INFO", "Done loading setting file."))
 
-    return setting, startup_logs
+    return setting, log_dir, startup_logs

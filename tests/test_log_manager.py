@@ -141,6 +141,83 @@ class TestLogManager(unittest.TestCase):
             finally:
                 close_logger_handlers()
 
+    def test_setup_logging_readonly_primary_falls_back_to_fallback_dir(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            try:
+                primary_dir = os.path.join(temp_dir, "readonly_cfg_dir")
+                fallback_dir = os.path.join(temp_dir, "app_dir")
+                os.makedirs(primary_dir)
+                os.makedirs(fallback_dir)
+
+                real_file_handler = logging.FileHandler
+
+                def selective_file_handler(path, *args, **kwargs):
+                    if os.path.dirname(os.path.abspath(path)) == os.path.abspath(primary_dir):
+                        raise PermissionError("Read-only config dir")
+                    return real_file_handler(path, *args, **kwargs)
+
+                setting = {
+                    "show_log": True,
+                    "log_filename": "project_mapper.log",
+                    "log_level": "INFO",
+                }
+
+                with patch("config.log_manager.sys.stdout", new=io.StringIO()) as fake_stdout:
+                    with patch(
+                        "config.log_manager.logging.FileHandler",
+                        side_effect=selective_file_handler,
+                    ):
+                        logger = setup_logging(setting, primary_dir, fallback_dir=fallback_dir)
+                        logger.info("After fallback")
+
+                close_logger_handlers()
+
+                primary_log = os.path.join(primary_dir, "project_mapper.log")
+                fallback_log = os.path.join(fallback_dir, "project_mapper.log")
+
+                self.assertFalse(os.path.exists(primary_log))
+                self.assertTrue(os.path.isfile(fallback_log))
+
+                with open(fallback_log, "r", encoding="utf-8") as file:
+                    file_content = file.read()
+
+                console_output = fake_stdout.getvalue()
+                self.assertIn("[WARNING]", console_output)
+                self.assertIn("Falling back", console_output)
+                self.assertIn("[WARNING]", file_content)
+                self.assertIn("After fallback", file_content)
+            finally:
+                close_logger_handlers()
+
+    def test_setup_logging_both_dirs_readonly_warns_and_continues(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            try:
+                primary_dir = os.path.join(temp_dir, "cfg_dir")
+                fallback_dir = os.path.join(temp_dir, "app_dir")
+                os.makedirs(primary_dir)
+                os.makedirs(fallback_dir)
+
+                setting = {
+                    "show_log": True,
+                    "log_filename": "project_mapper.log",
+                    "log_level": "INFO",
+                }
+
+                with patch("config.log_manager.sys.stdout", new=io.StringIO()) as fake_stdout:
+                    with patch(
+                        "config.log_manager.logging.FileHandler",
+                        side_effect=PermissionError("Access denied"),
+                    ):
+                        logger = setup_logging(setting, primary_dir, fallback_dir=fallback_dir)
+                        logger.info("Console still works")
+
+                output = fake_stdout.getvalue()
+                self.assertIn("[WARNING]", output)
+                self.assertIn("console logging only", output.lower())
+                self.assertIn("Console still works", output)
+            finally:
+                close_logger_handlers()
+
     def test_setup_logging_handles_none_stdout_safely(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             try:
